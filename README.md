@@ -1,9 +1,10 @@
-# 小程序调试抓包工具（WMPF Debugger Studio）
+# 小程序调试抓包工具（WMPF Debugger Studio）支持最新版
 
 PC 微信小程序调试器。注入 `WeChatAppEx.exe`，打开远程调试通道，用 Chromium DevTools 调试小程序的逻辑层：看源码、下断点、看调用栈、看网络请求。
 
 > 本项目基于 [WMPFDebugger](https://github.com/evi0s/WMPFDebugger) 二次开发，原作者 evi0s，协议 GPLv2。
 > 本仓库的修改部分同样遵循 GPLv2。原项目解决的是注入与调试通道，本项目补充了控制台界面、版本自动适配、一键打开 DevTools 和打包。
+
 
 ## 界面
 
@@ -26,7 +27,9 @@ PC 微信小程序调试器。注入 `WeChatAppEx.exe`，打开远程调试通�
 
 ## 快速开始（直接下整包）
 
-到 [Releases](https://github.com/wangdangdang/wmpf-studio/releases/latest) 下载 `WMPFStudio-1.0.2-win64.zip`，解压到任意目录（路径别带空格更稳），然后：
+！！！！整合包请关注公众号“Wangdang”后发送“小程序调试”获取。
+
+然后：
 
 1. 第一次用先双击 `安装依赖.bat`，给本机 Python 装上 `frida`（已装过可跳过）
 2. 双击 `WMPFStudio.exe`（或 `启动.bat`），会自动打开 `http://127.0.0.1:63000`
