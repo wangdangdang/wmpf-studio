@@ -1,5 +1,6 @@
 import path from "node:path";
 import http from "node:http";
+import os from "node:os";
 import { existsSync } from "node:fs";
 import { spawn, execFileSync, ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -201,36 +202,79 @@ class FridaAgent extends EventEmitter {
     }
 }
 
+// 判断某个解释器能不能 import frida。机器上常有多个 Python，PATH 里第一个未必装了 frida，
+// 只按「文件存在」挑会出现「ModuleNotFoundError: No module named 'frida'」，所以这里实测一下。
+// 注意：探测必须在临时目录里跑。项目根目录有个 frida/ 目录，在根目录执行 python -c "import frida"
+// 会把那个目录当命名空间包导进来，造成「明明能导入、真跑却报错」的假阳性。
+function canImportFrida(command: string): boolean {
+    try {
+        execFileSync(command, ["-c", "import frida; frida.__version__"], {
+            stdio: "ignore",
+            windowsHide: true,
+            timeout: 20000,
+            cwd: os.tmpdir(),
+        });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function resolvePython(): { command: string; args: string[]; display: string } {
     const env = process.env.WMPF_PYTHON;
     if (env && existsSync(env)) {
         return { command: env, args: [], display: env };
     }
 
-    // 优先 PATH 里的 python（需要已安装 frida），找不到再退回常见安装路径
-    try {
-        const output = execFileSync("where", ["python"], { encoding: "utf8", windowsHide: true });
-        for (const line of output.split(/\r?\n/)) {
-            const candidate = line.trim();
-            if (candidate && existsSync(candidate) && !candidate.includes("WindowsApps")) {
-                return { command: candidate, args: [], display: candidate };
-            }
+    const candidates: string[] = [];
+    const push = (item: string) => {
+        // 只认 .exe，where 还会吐出 python3.cmd 之类的包装脚本，直接 spawn 会失败
+        if (
+            item &&
+            /\.exe$/i.test(item) &&
+            existsSync(item) &&
+            !item.includes("WindowsApps") &&
+            !candidates.includes(item)
+        ) {
+            candidates.push(item);
         }
-    } catch {
-        /* where 不可用时走下面的候选 */
+    };
+
+    // PATH 里的 python / python3（可能命中多个）
+    for (const name of ["python", "python3"]) {
+        try {
+            const output = execFileSync("where", [name], { encoding: "utf8", windowsHide: true });
+            for (const line of output.split(/\r?\n/)) push(line.trim());
+        } catch {
+            /* where 不可用时走下面的候选 */
+        }
     }
 
-    const candidates = [
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Python", "Python313", "python.exe"),
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Python", "Python312", "python.exe"),
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Python", "Python311", "python.exe"),
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Python", "Python38", "python.exe"),
-    ].filter((item) => Boolean(item));
+    // 常见安装路径
+    const localAppData = process.env.LOCALAPPDATA ?? "";
+    for (const version of ["Python314", "Python313", "Python312", "Python311", "Python310", "Python39", "Python38"]) {
+        push(path.join(localAppData, "Programs", "Python", version, "python.exe"));
+    }
+    for (const version of ["314", "313", "312", "311", "310", "39", "38"]) {
+        push(path.join(localAppData, "Python", `Python${version}`, "python.exe"));
+    }
+    if (process.env.ProgramFiles) {
+        for (const version of ["314", "313", "312", "311", "310", "39", "38"]) {
+            push(path.join(process.env.ProgramFiles, `Python${version}`, "python.exe"));
+        }
+    }
+    push(path.join(localAppData, "Python", "bin", "python.exe"));
 
+    // 先挑真的装了 frida 的
     for (const candidate of candidates) {
-        if (existsSync(candidate)) {
+        if (canImportFrida(candidate)) {
             return { command: candidate, args: [], display: candidate };
         }
+    }
+
+    // 都不行就先用第一个能用的解释器，报错信息里会提示装 frida
+    if (candidates.length > 0) {
+        return { command: candidates[0], args: [], display: candidates[0] };
     }
     return { command: "python", args: [], display: "python" };
 }
@@ -375,7 +419,13 @@ export class StudioController extends EventEmitter {
             this.logs.info("[studio] 已就绪，现在可以打开小程序");
             return this.status();
         } catch (e) {
-            const message = e instanceof Error ? e.message : String(e);
+            let message = e instanceof Error ? e.message : String(e);
+            if (message.includes("No module named 'frida'")) {
+                message +=
+                    "\n\n当前选中的 Python 没有安装 frida：\n" +
+                    "  1) 在该解释器里执行  pip install \"frida>=17\"\n" +
+                    "  2) 或用环境变量 WMPF_PYTHON 指定已装好 frida 的 python.exe 路径";
+            }
             this.logs.error(`[studio] 启动失败: ${message}`);
             await this.cleanup();
             this.setState("error", message);

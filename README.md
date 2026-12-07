@@ -5,6 +5,16 @@ PC 微信小程序调试器。注入 `WeChatAppEx.exe`，打开远程调试通�
 > 本项目基于 [WMPFDebugger](https://github.com/evi0s/WMPFDebugger) 二次开发，原作者 evi0s，协议 GPLv2。
 > 本仓库的修改部分同样遵循 GPLv2。原项目解决的是注入与调试通道，本项目补充了控制台界面、版本自动适配、一键打开 DevTools 和打包。
 
+## 界面
+
+控制台：启动注入、连接状态、WMPF 版本与端口、内置 Console、分级日志。
+
+![控制台](docs/screenshots/console.png)
+
+连上小程序后，用内置 Chromium 打开 DevTools，直接看小程序的 DOM / 样式 / 逻辑层代码：
+
+![DevTools](docs/screenshots/devtools.png)
+
 ## 功能
 
 - 在 Sources 面板查看逻辑层 JS，下断点、单步、看调用栈
@@ -14,20 +24,23 @@ PC 微信小程序调试器。注入 `WeChatAppEx.exe`，打开远程调试通�
 - 一键拉起内置 Chromium 并连接 DevTools
 - 控制台页面：启动/停止、连接状态、分级日志
 
-## 环境要求
+## 快速开始（直接下整包）
 
-- Windows 10 / 11
-- Node.js 20 及以上
-- Python 3.8 及以上，并安装 frida 17：
+到 [Releases](https://github.com/wangdangdang/wmpf-studio/releases/latest) 下载 `WMPFStudio-1.0.2-win64.zip`，解压到任意目录（路径别带空格更稳），然后：
 
-```bash
-pip install "frida>=17"
+1. 第一次用先双击 `安装依赖.bat`，给本机 Python 装上 `frida`（已装过可跳过）
+2. 双击 `WMPFStudio.exe`（或 `启动.bat`），会自动打开 `http://127.0.0.1:63000`
+3. 点「启动调试」→ 在微信里打开任意小程序 → 点「打开 DevTools」
+
+整包里已经带了 `node.exe`、`chromium/`，不需要另外装 Node 和浏览器。
+
+唯一的外部依赖是 **Python 3.8+ 且装了 frida 17**。程序会自己找一个能 `import frida` 的解释器；如果机器上有多个 Python，可以用环境变量指定：
+
+```bat
+set WMPF_PYTHON=C:\Python311\python.exe
 ```
 
-> 注入代理是 Python 脚本（`agent/agent.py`），由 Node 侧调用系统 Python 启动。
-> 如果机器上有多个 Python，可用环境变量 `WMPF_PYTHON` 指定解释器路径。
-
-## 运行
+## 从源码运行
 
 ```bash
 npm install
@@ -39,6 +52,11 @@ npm run studio
 1. 点「启动调试」
 2. 在微信里打开任意小程序
 3. 点「打开 DevTools」
+
+环境要求：Windows 10 / 11、Node.js 20+、Python 3.8+（`pip install "frida>=17"`）。
+
+> 注入代理是 Python 脚本（`agent/agent.py`），由 Node 侧调用系统 Python 启动。
+> 如果机器上有多个 Python，可用环境变量 `WMPF_PYTHON` 指定解释器路径。
 
 ## 关于 DevTools
 
@@ -59,6 +77,17 @@ https://cdn.npmmirror.com/binaries/chromium-browser-snapshots/Win_x64/884014/chr
 
 解压后把 `chrome-win/` 里的内容放到 `chromium/` 下即可。
 
+## 常见问题
+
+**启动时报 `No module named 'frida'`**
+本机的 Python 没装 frida。双击 `安装依赖.bat`，或 `python -m pip install "frida>=17"`；装完还是不行，就用 `WMPF_PYTHON` 指到装好 frida 的那个解释器。
+
+**注入显示已就绪，但打开小程序后没反应**
+先确认日志里出现了 `基准模块 flue.dll ...` 和 `OnLoadStart 已挂上`。如果没有，通常是微信版本更新导致偏移对不上：把新版本号发出来，或在控制台勾上「自动探测偏移」重试。
+
+**微信更新后版本号变了**
+`frida/config/win32/addresses.<版本>.json` 是按版本放偏移的，缺少时程序会自动探测并缓存；探测失败就手工补一份。
+
 ## 目录结构
 
 ```
@@ -74,25 +103,10 @@ frida/
   hook.js               注入脚本：改 scene、改调试开关、放行 CDP
   autodetect/win32.js   偏移自动探测
   config/               各版本偏移配置
+docs/screenshots/       README 用的界面截图
 ```
 
-## 更新记录
-
-### v1.0.1 (2026-12-07)
-
-- **修复 WMPF 26318 注入后「检测不到小程序」**：`frida/hook.js` 的 `getMainModule` 原来用
-  `version >= 13331` 判断基准模块，而自动探测生成的配置**没有 `Version` 字段**，`undefined >= 13331`
-  为 `false`，于是拿 2 MB 的 `WeChatAppEx.exe` 当基准 —— 但所有偏移（如 `LoadStartHookOffset=0x2e876c0`）
-  都是相对 228 MB 的 `flue.dll` 的，`base + offset` 直接越界，`Interceptor.attach` 挂到无效地址，
-  `OnLoadStart` 没被拦住，调试地址不会被改写，小程序自然连不上。现在版本号缺失时按新版走，
-  优先 `flue.dll`、找不到再回退，并打印实际使用的基准模块与大小。
-- `agent/agent.py`：读取配置和缓存自动探测结果时强制补 `Version`，以后生成的配置文件不会再缺这个字段。
-- `frida/config/win32/addresses.26318.json`：新增 26318 偏移配置（微信 4.x / WMPF 26318）。
-- `OnLoadStart` 挂载包了 try/catch，失败会明确提示「偏移可能不匹配当前 WMPF 版本」，不再静默失效。
-
-### v1.0.0
-
-- 首个版本：注入、远程调试通道、控制台界面、DevTools 一键拉起。
+整包（Release 里的 zip）在此基础上多了 `node.exe`、`web/`、`third-party/`、`node_modules/`、`chromium/`、`WMPFStudio.exe` 启动器。
 
 ## 免责声明
 
