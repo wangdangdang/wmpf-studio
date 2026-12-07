@@ -1,6 +1,6 @@
 {
   "name": "wmpf-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "license": "GPL-2.0-only",
   "description": "微信小程序调试抓包工具（WMPF Debugger Studio），基于 WMPFDebugger 二次开发",

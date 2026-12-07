@@ -76,6 +76,24 @@ frida/
   config/               各版本偏移配置
 ```
 
+## 更新记录
+
+### v1.0.1 (2026-12-07)
+
+- **修复 WMPF 26318 注入后「检测不到小程序」**：`frida/hook.js` 的 `getMainModule` 原来用
+  `version >= 13331` 判断基准模块，而自动探测生成的配置**没有 `Version` 字段**，`undefined >= 13331`
+  为 `false`，于是拿 2 MB 的 `WeChatAppEx.exe` 当基准 —— 但所有偏移（如 `LoadStartHookOffset=0x2e876c0`）
+  都是相对 228 MB 的 `flue.dll` 的，`base + offset` 直接越界，`Interceptor.attach` 挂到无效地址，
+  `OnLoadStart` 没被拦住，调试地址不会被改写，小程序自然连不上。现在版本号缺失时按新版走，
+  优先 `flue.dll`、找不到再回退，并打印实际使用的基准模块与大小。
+- `agent/agent.py`：读取配置和缓存自动探测结果时强制补 `Version`，以后生成的配置文件不会再缺这个字段。
+- `frida/config/win32/addresses.26318.json`：新增 26318 偏移配置（微信 4.x / WMPF 26318）。
+- `OnLoadStart` 挂载包了 try/catch，失败会明确提示「偏移可能不匹配当前 WMPF 版本」，不再静默失效。
+
+### v1.0.0
+
+- 首个版本：注入、远程调试通道、控制台界面、DevTools 一键拉起。
+
 ## 免责声明
 
 本工具仅用于调试自己开发或已获得授权的小程序，用于安全研究与学习。

@@ -159,6 +159,9 @@ def main():
                     config = json.load(f)
                 if not isinstance(config, dict) or "LoadStartHookOffset" not in config:
                     raise ValueError("配置缺少必要字段")
+                # 自动探测生成的文件 / 老的缓存文件可能没有 Version 字段。
+                # hook.js 靠它决定基准模块(flue.dll vs WeChatAppEx.exe), 缺了会拿错模块。
+                config.setdefault("Version", version)
                 log("info", "[frida] 使用版本配置 %s" % os.path.basename(config_path))
             except Exception as e:
                 log("warn", "[frida] 配置文件无效（%s），改为自动探测" % e)
@@ -168,7 +171,10 @@ def main():
             log("info", "[frida] 没有可用配置，开始自动探测偏移（可能需要几十秒）…")
             config = run_detector(session, args.root)
             source_kind = "auto"
-            log("info", "[frida] 自动探测成功")
+            # 探测结果本身不带 Version, 显式补上, 免得缓存文件缺字段再次踩坑
+            if isinstance(config, dict):
+                config.setdefault("Version", version)
+            log("info", "[frida] 自动探测成功 (WMPF %s)" % version)
             try:
                 with open(config_path, "w", encoding="utf-8") as f:
                     json.dump(config, f, ensure_ascii=False, indent=4)

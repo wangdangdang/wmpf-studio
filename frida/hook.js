@@ -5,11 +5,26 @@ const getPlatform = () => {
 
 const getMainModule = (version) => {
     const osPlatform = getPlatform();
+    const ver = Number(version) || 0;
     if (osPlatform === 'windows') {
-        if (version >= 13331) {
-            return Process.findModuleByName("flue.dll");
+        // 13331 之后 CDP 过滤器 / AppletIndexContainer::OnLoadStart 都搬进了 flue.dll,
+        // WeChatAppEx.exe 只剩个 2MB 左右的壳, 而所有偏移都是相对 flue.dll 的。
+        // 自动探测(autodetect)生成的配置不带 Version, ver=0 时必须按新版走,
+        // 否则会拿 WeChatAppEx.exe 当基准, base + 0x2e876c0 直接越界 -> hook 静默失效。
+        if (ver === 0 || ver >= 13331) {
+            const flue = Process.findModuleByName("flue.dll");
+            if (flue) {
+                send(`[hook] 基准模块 flue.dll base=${flue.base} size=${flue.size}`);
+                return flue;
+            }
+            send("[hook] 未找到 flue.dll, 尝试回退 WeChatAppEx.exe");
         }
-        return Process.findModuleByName("WeChatAppEx.exe");
+        const exe = Process.findModuleByName("WeChatAppEx.exe");
+        if (exe) {
+            send(`[hook] 基准模块 WeChatAppEx.exe base=${exe.base} size=${exe.size}`);
+            return exe;
+        }
+        throw new Error("没找到 flue.dll 或 WeChatAppEx.exe, 确认小程序正在运行");
     } else if (osPlatform === 'linux') {
         return Process.findModuleByName("WeChatAppEx");
     } else if (osPlatform === 'darwin') {
@@ -177,23 +192,29 @@ const handleOnLoadStart = (a1, config) => {
 
 const patchOnLoadStart = (base, config) => {
     // xref: AppletIndexContainer::OnLoadStart
-    Interceptor.attach(base.add(config.LoadStartHookOffset), {
-        onEnter(args) {
-            send(
-                `[inteceptor] AppletIndexContainer::OnLoadStart onEnter, ` +
-                `indexContainer.this: ${args[0]}`,
-            );
-            // write debug_flag to 0x1
-            if (args[1].and(0xff).toInt32() !== 1) {
-                args[1] = args[1].and(ptr("0xffffffffffffff00")).or(1);
-            }
-            // handle onLoadStart parameters
-            handleOnLoadStart(args[0], config);
-        },
-        onLeave(retval) {
-            // do nothing
-        },
-    });
+    try {
+        Interceptor.attach(base.add(config.LoadStartHookOffset), {
+            onEnter(args) {
+                send(
+                    `[inteceptor] AppletIndexContainer::OnLoadStart onEnter, ` +
+                    `indexContainer.this: ${args[0]}`,
+                );
+                // write debug_flag to 0x1
+                if (args[1].and(0xff).toInt32() !== 1) {
+                    args[1] = args[1].and(ptr("0xffffffffffffff00")).or(1);
+                }
+                // handle onLoadStart parameters
+                handleOnLoadStart(args[0], config);
+            },
+            onLeave(retval) {
+                // do nothing
+            },
+        });
+        send(`[hook] OnLoadStart 已挂上 (${config.LoadStartHookOffset})`);
+    } catch (e) {
+        send(`[hook] OnLoadStart 挂载失败: ${e} — 偏移可能不匹配当前 WMPF 版本`);
+        throw e;
+    }
 };
 
 const parseConfig = () => {
@@ -212,9 +233,14 @@ const parseConfig = () => {
 
 const main = () => {
     const config = parseConfig();
+    send(`[hook] WMPF 版本=${config.Version === undefined ? "未知(自动探测配置)" : config.Version}`);
     const mainModule = getMainModule(config.Version);
+    if (!mainModule) {
+        throw new Error("基准模块为空, hook 无法定位");
+    }
     patchOnLoadStart(mainModule.base, config);
     patchCDPFilter(mainModule.base, config);
+    send("[hook] 全部 patch 完成, 等小程序加载");
 };
 
 main();
