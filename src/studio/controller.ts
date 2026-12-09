@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import WebSocket, { WebSocketServer } from "ws";
 
 import { LogBus } from "./logbus";
+import { TransparentBridge } from "./capture";
 
 const thirdPartyDir = existsSync(path.join(__dirname, "third-party"))
     ? path.join(__dirname, "third-party")
@@ -166,6 +167,18 @@ class FridaAgent extends EventEmitter {
         );
     }
 
+    /** 给注入脚本下发指令（目前只用于抓包开关） */
+    sendProxy(enabled: boolean, port: number) {
+        const child = this.child;
+        if (!child || !child.stdin) return false;
+        try {
+            child.stdin.write(JSON.stringify({ cmd: "proxy", enabled, port }) + "\n");
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     stop() {
         this.stopped = true;
         const child = this.child;
@@ -224,6 +237,13 @@ function resolvePython(): { command: string; args: string[]; display: string } {
     const env = process.env.WMPF_PYTHON;
     if (env && existsSync(env)) {
         return { command: env, args: [], display: env };
+    }
+
+    // 整包自带的便携 Python（含已装好的 frida）优先，用户不需要自己装任何东西。
+    // 位置：<整包根目录>/python/python.exe
+    const bundled = path.join(projectRoot(), "python", "python.exe");
+    if (existsSync(bundled) && canImportFrida(bundled)) {
+        return { command: bundled, args: [], display: `${bundled}（内置）` };
     }
 
     const candidates: string[] = [];
@@ -286,6 +306,7 @@ export class StudioController extends EventEmitter {
     private proxyWss: WebSocketServer | null = null;
     private proxyHttp: http.Server | null = null;
     private agent = new FridaAgent();
+    readonly capture = new TransparentBridge();
     private state: StudioState = "idle";
     private version: number | null = null;
     private pid: number | null = null;
@@ -334,6 +355,38 @@ export class StudioController extends EventEmitter {
                 miniapp: this.debugWss ? this.debugWss.clients.size : 0,
             },
         };
+    }
+
+    /** 开抓包：起透明桥 + 通知小程序进程把 connect 改道过来 */
+    async startCapture(options: { listenPort?: number; upstreamHost?: string; upstreamPort?: number } = {}) {
+        const listenPort = Number(options.listenPort) || 7891;
+        const upstreamHost = String(options.upstreamHost || "127.0.0.1");
+        const upstreamPort = Number(options.upstreamPort) || 8080;
+
+        let status;
+        try {
+            status = await this.capture.start({ listenPort, upstreamHost, upstreamPort });
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.logs.error(`[capture] 监听 ${listenPort} 失败: ${message}`);
+            return { ok: false, error: message };
+        }
+
+        this.logs.info(`[capture] 透明桥 127.0.0.1:${listenPort} → 上游 ${upstreamHost}:${upstreamPort}`);
+        const notified = this.agent.sendProxy(true, listenPort);
+        this.logs.info(
+            notified
+                ? "[capture] 已通知小程序进程改道，随便点几下小程序看 Burp"
+                : "[capture] 注入还没就绪：先点「启动调试」，再回来开抓包",
+        );
+        return { ok: true, notified, ...status };
+    }
+
+    async stopCapture() {
+        this.agent.sendProxy(false, this.capture.status().listenPort || 7891);
+        await this.capture.stop();
+        this.logs.info("[capture] 已关闭，小程序流量恢复直连");
+        return { ok: true };
     }
 
     /**
@@ -417,6 +470,10 @@ export class StudioController extends EventEmitter {
             this.startedAt = Date.now();
             this.setState("ready");
             this.logs.info("[studio] 已就绪，现在可以打开小程序");
+            if (this.capture.running) {
+                this.agent.sendProxy(true, this.capture.status().listenPort);
+                this.logs.info("[capture] 抓包桥在运行，已对新注入的进程生效");
+            }
             return this.status();
         } catch (e) {
             let message = e instanceof Error ? e.message : String(e);
@@ -434,6 +491,7 @@ export class StudioController extends EventEmitter {
     }
 
     async stop(): Promise<StudioStatus> {
+        if (this.capture.running) this.agent.sendProxy(false, this.capture.status().listenPort);
         this.logs.info("[studio] 正在停止…");
         await this.cleanup();
         this.startedAt = null;

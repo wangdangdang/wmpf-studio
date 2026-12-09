@@ -115,6 +115,22 @@
   footer a:hover{text-decoration:underline}
 
   @media(max-width:980px){.grid{grid-template-columns:1fr}}
+
+  .capbar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  .capbar label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+  .capbar input{font:inherit;font-size:13px;color:var(--fg);background:#12151d;border:1px solid var(--line-2);
+    border-radius:9px;padding:7px 10px;width:158px;font-family:var(--mono)}
+  .capbar input#capPort{width:90px}
+  .capstate{font-size:12px;color:var(--dim)}
+  .capstate.on{color:var(--ok)}
+  .caphint{color:var(--muted);font-size:12.5px;line-height:1.65;margin-bottom:12px}
+  .caphint code{font-family:var(--mono);color:#9ab0e8}
+  .caplist{max-height:200px;overflow:auto;border-top:1px solid var(--line);padding-top:8px}
+  .caprow{display:grid;grid-template-columns:66px 1fr 52px 104px 1fr;gap:10px;font-size:12px;
+    font-family:var(--mono);padding:5px 0;border-bottom:1px dashed rgba(255,255,255,.05);color:var(--muted)}
+  .caprow b{color:var(--fg);font-weight:500}
+  .caprow .err{color:var(--err)}
+  .caprow .ok{color:var(--ok)}
 </style>
 </head>
 <body>
@@ -162,6 +178,25 @@
       <div id="errBox"></div>
     </section>
   </div>
+
+  <section class="card" style="margin-bottom:16px">
+    <div class="loghead">
+      <h2>抓包 → Burp</h2>
+      <span class="spacer"></span>
+      <button class="primary" id="btnCapStart">开始抓包</button>
+      <button class="ghost" id="btnCapStop" disabled>停止</button>
+    </div>
+    <div class="capbar">
+      <label>监听 <input id="capPort" value="7891"></label>
+      <label>Burp 上游 <input id="capUpstream" value="127.0.0.1:8080"></label>
+      <span id="capState" class="capstate">未开启</span>
+    </div>
+    <p class="caphint">
+      开启后，小程序进程里的 <code>connect()</code> 会被改道到本机端口，这里从 ClientHello 取出 SNI，
+      再用 <code>CONNECT host:443</code> 交给 Burp。解密在 Burp 里做 —— 记得把 Burp 的 CA 装进系统受信任根。
+    </p>
+    <div id="capList" class="caplist"><div class="empty">还没有连接</div></div>
+  </section>
 
   <section class="card" style="margin-bottom:16px">
     <h2>Console</h2>
@@ -335,8 +370,81 @@ $("btnEval").onclick = async () => {
 };
 $("evalInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btnEval").click(); });
 
+
+let capInflight = false;
+async function renderCapture() {
+  if (capInflight) return;
+  capInflight = true;
+  try {
+    const c = await api("/api/capture");
+    if (!c) return;
+    const on = !!c.running;
+    $("btnCapStart").disabled = on;
+    $("btnCapStop").disabled = !on;
+    $("capState").textContent = on ? "已开启 · 上游 " + c.upstream : "未开启";
+    $("capState").className = "capstate" + (on ? " on" : "");
+    const list = $("capList");
+    if (!c.sessions || !c.sessions.length) {
+      list.innerHTML = '<div class="empty">还没有连接</div>';
+      return;
+    }
+    const size = (n) => (n > 1024 ? (n / 1024).toFixed(1) + "K" : n + "B");
+    list.innerHTML = "";
+    c.sessions.slice(-40).reverse().forEach((s) => {
+      const row = document.createElement("div");
+      row.className = "caprow";
+      const time = new Date(s.startedAt).toLocaleTimeString("zh-CN", { hour12: false });
+      let state;
+      if (s.error) {
+        state = '<span class="err">' + s.error + "</span>";
+      } else if (s.mode === "direct") {
+        state = '<span title="' + (s.note || "") + '">直连</span>';
+      } else {
+        state = '<span class="' + (s.closed ? "ok" : "") + '">' + (s.closed ? "完成" : "走 Burp") + "</span>";
+      }
+      row.innerHTML =
+        "<span>" + time + "</span><b>" + s.host + ":" + s.port + "</b>" +
+        "<span>" + s.proto + "</span>" +
+        "<span>↑" + size(s.bytesUp) + " ↓" + size(s.bytesDown) + "</span>" + state;
+      list.appendChild(row);
+    });
+  } finally {
+    capInflight = false;
+  }
+}
+
+function parseUpstream() {
+  const v = ($("capUpstream").value || "").trim() || "127.0.0.1:8080";
+  const i = v.lastIndexOf(":");
+  return { host: v.slice(0, i) || "127.0.0.1", port: Number(v.slice(i + 1)) || 8080 };
+}
+
+$("btnCapStart").onclick = async () => {
+  const up = parseUpstream();
+  $("btnCapStart").disabled = true;
+  const r = await api("/api/capture/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      listenPort: Number($("capPort").value) || 7891,
+      upstreamHost: up.host,
+      upstreamPort: up.port,
+    }),
+  });
+  if (r && r.ok === false) alert("开抓包失败：" + (r.error || "未知错误"));
+  renderCapture();
+};
+
+$("btnCapStop").onclick = async () => {
+  await api("/api/capture/stop", { method: "POST" });
+  renderCapture();
+};
+
+setInterval(renderCapture, 1500);
+
 (async () => {
   render(await api("/api/status"));
+  renderCapture();
   const logs = await api("/api/logs");
   if (Array.isArray(logs) && logs.length) { $("logs").innerHTML = ""; logs.forEach(addLog); }
 

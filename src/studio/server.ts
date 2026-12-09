@@ -174,6 +174,25 @@ export function createStudioServer(controller: StudioController) {
                 return json(res, 200, status);
             }
 
+            if (pathname === "/api/capture") {
+                return json(res, 200, controller.capture.status());
+            }
+
+            if (pathname === "/api/capture/start" && req.method === "POST") {
+                const body = await readBody(req);
+                const result = await controller.startCapture({
+                    listenPort: body?.listenPort,
+                    upstreamHost: body?.upstreamHost,
+                    upstreamPort: body?.upstreamPort,
+                });
+                return json(res, result.ok === false ? 500 : 200, result);
+            }
+
+            if (pathname === "/api/capture/stop" && req.method === "POST") {
+                const result = await controller.stopCapture();
+                return json(res, 200, result);
+            }
+
             if (pathname === "/api/logs") {
                 return json(res, 200, controller.logs.snapshot());
             }
